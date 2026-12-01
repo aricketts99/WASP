@@ -17,7 +17,7 @@ import numpy as np
 from sklearn.cluster import AgglomerativeClustering,KMeans, MiniBatchKMeans
 from sklearn.linear_model import lars_path
 
-def wass_approx(l,p,samples,lambda_,r_state,X):
+def wass_approx(l,p,samples,lambda_,r_state,X,G):
     '''
     Parameters
     ----------
@@ -53,15 +53,16 @@ def wass_approx(l,p,samples,lambda_,r_state,X):
     inv_n = np.power(n,-1)
     
     
-    #### Compute Gram matrix since this is fixed for all iterations
-    G = X.T @ X
-    print(m)
+    # #### Compute Gram matrix since this is fixed for all iterations
+    # G = X.T @ X
+    # print(m)
     
     kmeans = KMeans(n_clusters=l, init='k-means++', random_state=r_state,n_init=10)
     labelling = kmeans.fit_predict(samples)
 
     labels,counts = np.unique(labelling, return_counts=True)
     weights = counts/m
+    #print('WEIGHTS: '+str(weights))
     centres = np.zeros((l,p))
     
     
@@ -80,9 +81,9 @@ def wass_approx(l,p,samples,lambda_,r_state,X):
         y = X@mean_vector
         
         #Compute the LARS path, get the models
-        _,_,path = lars_path(X,y,return_path=True,max_iter=1000)
-        models_in_path = (path>0).astype('int')
-        print('Models in Path Shape: '+str(models_in_path.shape))
+        _,_,path = lars_path(X,y,return_path=True)
+        models_in_path = (path!=0).astype('int')
+        #print('Models in Path Shape: '+str(models_in_path.shape))
         
         
         #For each model in LARS path compute the objective in the cluster.
@@ -97,6 +98,8 @@ def wass_approx(l,p,samples,lambda_,r_state,X):
         norm_2 = -2*models_in_path.T@G@np.sum(cell,axis=0)
         norm_3 = np.sum(norms[labelling == voronoi_cell])
         norm = counting_norm+inv_n*(norm_1+norm_2+norm_3)
+        # print('NORM: '+str(norm))
+        # input()
         centre = models_in_path.T[np.argmin(norm)]
         centres[voronoi_cell] = centre
         
@@ -135,82 +138,71 @@ def wass_approx(l,p,samples,lambda_,r_state,X):
     
     # Ensure non-negative due to numerical precision errors and take sqrt
     distances = np.maximum(D_sq, 0.0)
-    neighbourhoods = np.argmin(distances,axis=0)
-    result = distances[neighbourhoods, np.arange(distances.shape[1])]
+    neighbourhoods = np.argmin(distances, axis=0)
 
+    # Calculate initial Voronoi neighbourhood counts
+    counts = np.bincount(neighbourhoods, minlength=l)
+    
+    # Identify empty neighbourhoods
+    idx = np.where(counts == 0)[0]
+    
+    # Reassign samples to empty neighbourhoods
+    for centre in idx:
+    
+        # Only take samples from neighbourhoods with more than one member
+        eligible = np.where(counts[neighbourhoods] > 1)[0]
+    
+        # Probability proportional to squared distance from empty centre
+        probs = distances[centre, eligible].astype(float)
+    
+        if probs.sum() > 0:
+            probs /= probs.sum()
+        else:
+            probs = np.ones(len(eligible)) / len(eligible)
+    
+        # Reassign one sample
+        index = np.random.choice(eligible, p=probs)
+    
+        old_centre = neighbourhoods[index]
+        neighbourhoods[index] = centre
+    
+        # Update counts immediately
+        counts[old_centre] -= 1
+        counts[centre] += 1
+    
+    # Recalculate weights using corrected neighbourhoods
+    weights = counts / m
+    
+    # Calculate loss using corrected assignments
+    result = distances[neighbourhoods, np.arange(m)]
+    
     loss_sums = np.bincount(
         neighbourhoods,
         weights=result,
         minlength=l
     )
     
-    size_of_centres = lambda_*np.sum(centres,axis=1)
-    print(size_of_centres.shape)
+    size_of_centres = lambda_ * np.sum(centres, axis=1)
     
-    print(loss_sums)
-    
-    loss_sums = inv_n*loss_sums+size_of_centres
-    print(loss_sums)
+    loss_sums = inv_n * loss_sums + size_of_centres
     
     B = loss_sums / counts
-    print(B)
-    print(weights)
     
-    iters = 0
-    new_loss = weights@B
+    new_loss = weights @ B
+    # Store the initial solution as the best solution
+    best_loss = new_loss
+    best_weights = weights.copy()
+    best_centres = centres.copy()
+    best_neighbourhoods = neighbourhoods.copy()
+    best_B = B.copy()
     old_loss = np.inf
     epsilon = 1e-8
     best_sol = []
+    iters = 0
     
     while old_loss-new_loss > epsilon and iters < 100:
         
         old_loss=new_loss
-        ##### Calculate distance between each centre and each sample in each cell
-        centres_G = centres @ G
-        samples_G = samples @ G
-        
-        #squared norms for each vector, norm_centres shape: (L,), norm_samples shape: (M,)
-        norm_centres = np.sum(centres * centres_G, axis=1)
-        norm_samples = np.sum(samples * samples_G, axis=1)
-        
-        #cross term (centres @ G @ samples.T) shape: (L, M)
-        cross_term = centres_G @ samples.T
-        
-        # Combine terms using broadcasting
-        # D_sq[l, i] = norm_centres[l] + norm_samples[i] - 2 * cross_term[l, i]
-        D_sq = norm_centres[:, np.newaxis] + norm_samples[np.newaxis, :] - 2 * cross_term
-        
-        # Ensure non-negative due to numerical precision errors and take sqrt
-        distances = np.maximum(D_sq, 0.0)
-        neighbourhoods = np.argmin(distances,axis=0)
-        
-        counts = np.array([np.count_nonzero(neighbourhoods == i) for i in range(0, l)])
-        idx = np.where(counts==0)[0]
-        neighbourhoods_size_1 = np.where(counts==1)[0]
-        ids_in_sample = np.where(np.isin(neighbourhoods,neighbourhoods_size_1))[0]
-        distances.T[ids_in_sample] = 0
-        #norm_distance = distances / distances.sum(axis=1)[:, np.newaxis]
-        
-        row_sums = distances.sum(axis=1, keepdims=True)
-        
-        norm_distance = np.divide(
-            distances,
-            row_sums,
-            out=np.zeros_like(distances, dtype=float),
-            where=row_sums != 0
-        )
-        
-        # Replace zero-sum rows with uniform probabilities
-        zero_rows = (row_sums[:, 0] == 0)
-        norm_distance[zero_rows] = 1.0 / distances.shape[1]
-        for centre in idx:
-            index = np.random.choice(m,p=norm_distance[centre])
-            neighbourhoods[index] = centre
-
-        counts = np.bincount(neighbourhoods, minlength=l)
-        
-        print(counts)
-        weights = counts/m
 
         new_centres = np.zeros((l, p))
         
@@ -230,7 +222,7 @@ def wass_approx(l,p,samples,lambda_,r_state,X):
             y_k = X @ mean_vector
             _, _, path = lars_path(X, y_k, Gram=G, return_path=True)
             
-            models_in_path = (path > 0).astype('int')
+            models_in_path = (path != 0).astype('int')
             
             #size penalty
             counting_norm = lambda_ * np.sum(models_in_path, axis=0)
@@ -273,6 +265,39 @@ def wass_approx(l,p,samples,lambda_,r_state,X):
         # Ensure non-negative due to numerical precision errors and take sqrt
         distances = np.maximum(D_sq, 0.0)
         neighbourhoods = np.argmin(distances,axis=0)
+        # Calculate neighbourhood counts
+        counts = np.bincount(neighbourhoods, minlength=l)
+        
+        # Identify empty neighbourhoods
+        idx = np.where(counts == 0)[0]
+        
+        # Fix empty neighbourhoods
+        for centre in idx:
+        
+            # Only take samples from neighbourhoods with more than one member
+            eligible = np.where(counts[neighbourhoods] > 1)[0]
+        
+            # Probability proportional to squared distance
+            probs = distances[centre, eligible].astype(float)
+        
+            if probs.sum() > 0:
+                probs /= probs.sum()
+            else:
+                probs = np.ones(len(eligible)) / len(eligible)
+        
+            # Reassign sample
+            index = np.random.choice(eligible, p=probs)
+        
+            old_centre = neighbourhoods[index]
+            neighbourhoods[index] = centre
+        
+            # Update counts
+            counts[old_centre] -= 1
+            counts[centre] += 1
+        
+        # Recalculate counts and weights
+        counts = np.bincount(neighbourhoods, minlength=l)
+        weights = counts / m
         result = distances[neighbourhoods, np.arange(distances.shape[1])]
 
         loss_sums = np.bincount(
@@ -282,21 +307,35 @@ def wass_approx(l,p,samples,lambda_,r_state,X):
         )
         
         size_of_centres = lambda_*np.sum(centres,axis=1)
-        print(size_of_centres.shape)
+        #print(size_of_centres.shape)
         
-        print(loss_sums)
+        #print(loss_sums)
         
         loss_sums = inv_n*loss_sums+size_of_centres
-        print(loss_sums)
+        #print(loss_sums)
         
         B = loss_sums / counts
-        print(B)
-        print(weights)
+        #print(B)
+        #print(weights)
         new_loss = weights@B
         best_sol.append(weights@B)
+        # Update best solution if improvement found
+        if new_loss < best_loss:
+            best_loss = new_loss
+            best_weights = weights.copy()
+            best_centres = centres.copy()
+            best_neighbourhoods = neighbourhoods.copy()
+            best_B = B.copy()
         iters += 1
-    return weights@B,weights,centres,neighbourhoods,B,l,lambda_
-        
+    
+    return (
+    best_loss,
+    best_weights,
+    best_centres,
+    best_neighbourhoods,
+    best_B,
+    l,
+    lambda_)
         
         
         

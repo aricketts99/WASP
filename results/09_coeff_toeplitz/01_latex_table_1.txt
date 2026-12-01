@@ -1,0 +1,7 @@
+\begin{tabular}{lr}
+\toprule
+Indices of Active Variables of Centres & Weights \\
+\midrule
+$\{26,34,44,46,49\}$ & 1.000000 \\
+\bottomrule
+\end{tabular}

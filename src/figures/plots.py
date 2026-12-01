@@ -24,7 +24,7 @@ def elbow(min_per_class,filename):
     # ax.set_title('Elbow Plot: Loss vs L (number of centres/neighbourhoods)')
     # ax.legend()
     # ax.grid(True)
-    # fig.savefig('figures/'+str(filename),format='pdf',bbox_inches='tight')
+    # fig.savefig(''+str(filename),format='pdf',bbox_inches='tight')
     
     # Build a DataFrame from your dict
     df = pd.DataFrame({
@@ -50,7 +50,7 @@ def elbow(min_per_class,filename):
     
     plt.tight_layout()
     
-    fig.savefig(f"figures/{filename}.pdf", format="pdf", bbox_inches="tight")
+    fig.savefig(f"{filename}.pdf", format="pdf", bbox_inches="tight")
     return
 
 def centre_tables(min_per_class,L=1):
@@ -65,7 +65,7 @@ def centre_tables(min_per_class,L=1):
         lambda x: r"$\{" + ",".join(map(str, x)) + r"\}$"
     )
     latex = df.to_latex(index=False)
-    return df
+    return df,latex
 
 def voronoi_summary(min_per_class,samples,filename,threshold=0.1,L=1):
     fig, axs = plt.subplots(figsize=(15+L,8+L))
@@ -102,7 +102,7 @@ def voronoi_summary(min_per_class,samples,filename,threshold=0.1,L=1):
     )
     indices_per_row = [np.where(row == 1)[0] for row in centres]
     axs.set_title('Mean Vector for Each Centre', fontsize=12)
-    fig.savefig('figures/'+str(filename)+'.pdf',format='pdf',bbox_inches='tight')
+    fig.savefig(str(filename)+'.pdf',format='pdf',bbox_inches='tight')
     return
 
 def log_posts(fit,filename):
@@ -115,7 +115,7 @@ def log_posts(fit,filename):
         axs[temp].set_ylabel(f"T={temp}")
 
     axs[-1].set_xlabel("Iteration")
-    fig.savefig('figures/'+str(filename),format='pdf',bbox_inches='tight')
+    fig.savefig(str(filename),format='pdf',bbox_inches='tight')
     return
 
 def model_size(fit,filename):
@@ -131,5 +131,69 @@ def model_size(fit,filename):
     
         ax.set_title(f"Temp {t}")
     
-    fig.savefig('figures/'+str(filename),format='pdf',bbox_inches='tight')
+    fig.savefig(str(filename),format='pdf',bbox_inches='tight')
     return
+
+
+def plot_sample_heatmap(samples):
+    """
+    Plot parameter values across MCMC samples.
+
+    Parameters
+    ----------
+    samples : ndarray
+        Either:
+            (m, p)   - one chain
+            (c, m, p) - multiple chains
+
+    Returns
+    -------
+    fig, axes
+    """
+    samples = np.abs(np.asarray(samples))
+
+    if samples.ndim not in (2, 3):
+        raise ValueError("samples must have shape (m, p) or (c, m, p)")
+
+    if samples.ndim == 2:
+        m, p = samples.shape
+        fig, ax = plt.subplots(figsize=(12, 20))
+        axes = np.array([ax])
+        chains = [samples]
+
+    else:
+        c, m, p = samples.shape
+        fig, axes = plt.subplots(
+            c, 1,
+            figsize=(12, 20 * c),
+            sharex=True,
+            sharey=True,
+            squeeze=False
+        )
+        axes = axes.ravel()
+        chains = samples
+
+    # Use the same colour scale across all chains
+    vmin, vmax = np.min(samples), np.max(samples)
+
+    for i, (chain, ax) in enumerate(zip(chains, axes)):
+        im = ax.imshow(
+            chain.T,
+            aspect=10.0,
+            interpolation="nearest",
+            cmap="Reds",
+            vmin=vmin,
+            vmax=vmax,
+            extent=(0.5, m + 0.5, p + 0.5, 0.5)
+        )
+
+        if samples.ndim == 3:
+            ax.set_title(f"Chain {i + 1}")
+
+        ax.set_xlabel("Sample")
+        ax.set_ylabel("Parameter index")
+
+    fig.colorbar(im, ax=axes, label="Parameter value")
+    fig.tight_layout()
+
+    return fig, axes

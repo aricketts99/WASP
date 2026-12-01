@@ -1,0 +1,8 @@
+\begin{tabular}{lr}
+\toprule
+Indices of Active Variables of Centres & Weights \\
+\midrule
+$\{\}$ & 0.999875 \\
+$\{\}$ & 0.000125 \\
+\bottomrule
+\end{tabular}

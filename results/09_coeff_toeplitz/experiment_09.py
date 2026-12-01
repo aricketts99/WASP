@@ -9,16 +9,32 @@ Single working example of experiment 8, driven by ratios with fixed n = 1000.
 @author: andrew
 """
 import os
-import numpy as np
-import pandas as pd
 import sys
 
-from src.bvs import BVS_MCMC
-from src.wass_approx_dss import wass_approx
-from src.utils.utils import _make_beta, _scale_beta, basic, block_corr, decoy, AR_1, basic_error, t_error, laplace_error, gen_Y
-from scipy.stats import wasserstein_distance_nd
-import pymc as pm, pytensor.tensor as pt
+import numpy as np
+import pandas as pd
+import pymc as pm
+import pytensor.tensor as pt
 import arviz as az
+
+from scipy.stats import wasserstein_distance_nd
+
+from bvs import BVS_MCMC
+from WASP.wass_approx_dss import wass_approx
+from utils.utils import (
+    _make_beta,
+    _scale_beta,
+    basic,
+    block_corr,
+    decoy,
+    AR_1,
+    basic_error,
+    t_error,
+    laplace_error,
+    gen_Y
+)
+
+from figures.plots import elbow, centre_tables, voronoi_summary
 
 # ------------------------------------------------------------
 # Settings
@@ -29,7 +45,7 @@ K = 2
 
 # --- Ratios (edit these) -------------------------------------
 ratio_n_p = .5   # n / p            -> p = n / ratio_n_p
-ratio_k_n = 0.04  # active_p / n     -> active_p = ratio_k_n * n
+ratio_k_n = 0.05  # active_p / n     -> active_p = ratio_k_n * n
 # -------------------------------------------------------------
 
 p = int(round(n / ratio_n_p))
@@ -169,25 +185,25 @@ X_s = samples                                  # (M, p): one row per posterior d
 
 
 
-ks = range(1, 51)
-inertia = []
-for k in ks:
-    km = KMeans(n_clusters=k, n_init=10, random_state=0).fit(X_s)
-    inertia.append(km.inertia_)
+# ks = range(1, 51)
+# inertia = []
+# for k in ks:
+#     km = KMeans(n_clusters=k, n_init=10, random_state=0).fit(X_s)
+#     inertia.append(km.inertia_)
 
-fig, ax = plt.subplots(figsize=(6, 4))
-ax.plot(list(ks), inertia, "o-")
-ax.set_xlabel("number of clusters k")
-ax.set_ylabel("within-cluster sum of squares (inertia)")
-ax.set_title("Elbow plot")
-ax.set_xticks(list(ks))
-fig.tight_layout()
-plt.show()
+# fig, ax = plt.subplots(figsize=(6, 4))
+# ax.plot(list(ks), inertia, "o-")
+# ax.set_xlabel("number of clusters k")
+# ax.set_ylabel("within-cluster sum of squares (inertia)")
+# ax.set_title("Elbow plot")
+# ax.set_xticks(list(ks))
+# fig.tight_layout()
+# plt.show()
 
-# cluster labels for a chosen k
-k = 2
-labels = KMeans(n_clusters=k, n_init=10, random_state=0).fit_predict(X_s)
-print(np.bincount(labels) / len(labels))         # cluster proportions
+# # cluster labels for a chosen k
+# k = 2
+# labels = KMeans(n_clusters=k, n_init=10, random_state=0).fit_predict(X_s)
+# print(np.bincount(labels) / len(labels))         # cluster proportions
 
 # test prediction: X_test and y_test already use the training centring
 # pred = X_test @ beta_samples                                        # (n_test, M)
@@ -203,8 +219,9 @@ seeds = list(range(1,22))
 combined = list(itertools.product(Ls, seeds))
 from joblib import Parallel, delayed
 
+G = X.T@X
 results = Parallel(n_jobs=-1)(
-    delayed(wass_approx)(c[0],p,samples,0.5,c[1],X)
+    delayed(wass_approx)(c[0],p,samples,0.1,c[1],X,G)
     for c in combined
 )
 
@@ -218,136 +235,10 @@ min_per_class = {}
 for key, group in itertools.groupby(results, key=lambda x: (x[-2])):
     min_per_class[key] = min(group, key=lambda x: x[0])
 
+elbow(min_per_class,'01_elbow')
 
-
-
-for l in Ls:
-    y = np.asarray(y).ravel()
-    weights = np.asarray(min_per_class[l][1], dtype=float)
-    summaries = np.asarray(min_per_class[l][2])
-
-    if summaries.shape[0] != len(weights):
-        summaries = summaries.T
-
-    OLS_full = {}
-
-    shrinkage = g_scale / (1.0 + g_scale)
-
-    # ---------------------------------------------------------
-    # Fit OLS for each model
-    # ---------------------------------------------------------
-
-    for ell, (w, gamma) in enumerate(zip(weights, summaries)):
-
-        active = gamma.astype(bool)
-
-        # Empty model: zero coefficient vector
-        if not active.any():
-            OLS_full[ell + 1] = np.zeros(p)
-            continue
-
-        Xa = X[:, active]
-
-        beta_hat = np.linalg.lstsq(
-            Xa,
-            y,
-            rcond=None,
-        )[0]
-
-        # Embed coefficients into full p-dimensional space
-        beta_full = np.zeros(p)
-        beta_full[active] = beta_hat.ravel()
-
-        OLS_full[ell + 1] = beta_full
-    
-    OLS_array = np.array(list(OLS_full.values()))
-    beta_norms = np.linalg.norm(beta, axis=1)
-    distances = np.linalg.norm(OLS_array[:, None, :] - beta[None, :, :],axis=2,)
-    ### Beta metric 1, sum over mixture components and finding the closest OLS
-    ### vector that matches it.  Sum over K min over L.  Weighted by partition
-    ### weights.
-    distances_L = distances.min(axis=0)/beta_norms
-    weighted_sum_over_K = (pi*distances_L).sum()
-    
-    ### Beta metric 2, sum over centres and finding the closest OLS
-    ### vector that matches it.  Sum over L min over K.  Weighted by partition
-    ### weights.
-    closest_k = distances.argmin(axis=1)
-    closest_beta_norms = beta_norms[closest_k]
-    distances_K = distances.min(axis=1)/closest_beta_norms
-    
-    weighted_sum_over_L = (weights*distances_K).sum()
-    
-    ### In sample R^2.
-    
-    Y_hat = X @ OLS_array.T
-    # R2 for each component
-    R2 = 1 - ((y[:, None] - Y_hat) ** 2).sum(axis=0) / ((y - y.mean()) ** 2).sum()
-    
-    # Weighted average component R2
-    weighted_R2 = (weights * R2).sum()
-    
-    
-    ### Out of sample R^2
-    
-    Y_hat_test = X_test @ OLS_array.T
-    y_train_mean = y.mean()
-
-    R2_test = 1-((y_test[:, None] - Y_hat_test) ** 2).sum(axis=0)/ ((y_test - y_train_mean) ** 2).sum()
-    weighted_R2_test = (weights * R2_test).sum()
-    
-    
-    
-    wass_beta = wasserstein_distance_nd(beta,OLS_array,pi,weights)
-        
-    print(f"L={l}: wass_beta={wass_beta:.4f}, "
-          f"R2={weighted_R2:.4f}, R2_test={weighted_R2_test:.4f}")
-
-    min_per_class[l] = min_per_class[l] + (
-        weighted_sum_over_K,weighted_sum_over_L,weighted_R2,weighted_R2_test,wass_beta
-    )
-
-# output = {
-#     "setup": {
-#         "job_id": job_id,
-#         "seed": seed,
-#         "p": p,
-#         "n": n,
-#         "K": K,
-#         "active_p": active_p,
-#         "sampler": "ADS",
-#         "N_iter": 1000,
-#         "N_burnin": 1000,
-#         "n_chain": 100,
-#         "n_temp": 3,
-#         "g": g_scale,
-#         'prior_type': 'g',
-#         'ratio_k_n':ratio_k_n,
-#         'ratio_n_p':ratio_n_p
-#     },
-#     "samples": samples,
-#     "results": min_per_class,
-# }
-
-# os.makedirs("results_08", exist_ok=True)
-# outfile = (f'results_08/'
-#     f"example_n{n}"
-#     f"_rnp{ratio_n_p}"
-#     f"_rkn{ratio_k_n}"
-#     f"_p{p}"
-#     f"_a{active_p}"
-#     f"_K{K}"
-#     f"_seed{seed}.zst"
-# )
-# import pickle
-# import zstandard as zstd
-
-# cctx = zstd.ZstdCompressor(level=19)
-
-# with open(outfile, "wb") as f:
-#     with cctx.stream_writer(f) as zf:
-#         pickle.dump(output, zf, protocol=pickle.HIGHEST_PROTOCOL)
-
-# print(f"Saved to {outfile}")
-
-
+for L in Ls:
+    df,latex = centre_tables(min_per_class,L)
+    with open("01_latex_table_"+str(L)+".txt", "w") as f:
+        f.write(latex)
+    voronoi_summary(min_per_class, samples, '01_voronoi_'+str(L),L=L)
